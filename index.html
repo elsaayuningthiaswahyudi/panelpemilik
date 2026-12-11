@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Panel Pemilik Privat — SAS SMP Anti-Curang</title>
+  <link rel="stylesheet" href="css/owner.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-badge">💼</div>
+      <div>
+        <h1>Panel Pemilik Privat — SAS SMP Anti-Curang</h1>
+        <p class="subtitle">Aplikasi Khusus Pemilik • Terpisah dari Aplikasi Pembeli</p>
+      </div>
+    </div>
+    <div>
+      <button id="btn-owner-logout" class="btn btn-outline-light hidden">Keluar</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Login Pemilik -->
+    <section id="owner-login-card" class="card owner-login-box">
+      <h3>Masuk Pemilik Aplikasi</h3>
+      <p class="muted">Folder dan server ini hanya untuk pemilik aplikasi. Pembeli tidak memiliki akses ke panel ini.</p>
+      <p class="muted" style="margin-top:6px;"><small>Password Default Awal: <code>OWNER2026</code></small></p>
+      <form id="owner-login-form" style="margin-top:16px;">
+        <div class="form-group">
+          <label for="owner-password-input">Password Pemilik</label>
+          <input id="owner-password-input" type="password" placeholder="Masukkan password pemilik..." required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Masuk ke Dashboard Pemilik</button>
+        <p id="owner-login-error" class="error-text hidden"></p>
+      </form>
+    </section>
+
+    <!-- Dashboard Pemilik -->
+    <section id="owner-dashboard" class="hidden">
+      <div class="stats-row">
+        <div class="stat-box">
+          <span class="stat-val" id="own-stat-revenue">Rp 0</span>
+          <span class="stat-lbl">Total Pendapatan Terverifikasi</span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-val" id="own-stat-active">0</span>
+          <span class="stat-lbl">Pelanggan Aktif (30 Hari)</span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-val" id="own-stat-pending">0</span>
+          <span class="stat-lbl">Tagihan Menunggu Verifikasi</span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-val" id="own-stat-expired">0</span>
+          <span class="stat-lbl">Langganan Kadaluarsa</span>
+        </div>
+      </div>
+
+      <div class="owner-two-col">
+        <!-- Buat Lisensi Langsung -->
+        <div class="card">
+          <h3>⚡ Buat Lisensi Aktif Langsung</h3>
+          <p class="muted">Gunakan jika pembeli/sekolah sudah transfer Rp 100.000 langsung via WhatsApp atau tunai.</p>
+          <form id="owner-create-license-form" style="margin-top:14px;">
+            <div class="form-group">
+              <label for="cl-name">Nama Sekolah / Pembeli</label>
+              <input id="cl-name" type="text" placeholder="Contoh: SMP Negeri 2" required />
+            </div>
+            <div class="form-group">
+              <label for="cl-email">Email Pembeli</label>
+              <input id="cl-email" type="email" placeholder="operator@smpn2.sch.id" required />
+            </div>
+            <div class="form-group">
+              <label for="cl-phone">No. WhatsApp (Opsional)</label>
+              <input id="cl-phone" type="text" placeholder="0812..." />
+            </div>
+            <button type="submit" class="btn btn-success btn-block">Buat &amp; Aktifkan Lisensi (30 Hari)</button>
+          </form>
+          <div id="cl-result" class="alert-banner info hidden" style="margin-top:12px;"></div>
+        </div>
+
+        <!-- Pengaturan Harga & Rekening Pemilik -->
+        <div class="card">
+          <h3>⚙️ Pengaturan Rekening &amp; Harga Langganan</h3>
+          <form id="owner-settings-form" style="margin-top:14px;">
+            <div class="form-group">
+              <label for="set-price">Harga Langganan Per Bulan (Rp)</label>
+              <input id="set-price" type="number" min="1000" step="1000" required />
+            </div>
+            <div class="form-group">
+              <label for="set-bank">Info Transfer Bank Anda</label>
+              <input id="set-bank" type="text" required />
+            </div>
+            <div class="form-group">
+              <label for="set-ewallet">Info QRIS / E-Wallet Anda</label>
+              <input id="set-ewallet" type="text" required />
+            </div>
+            <div class="form-group">
+              <label for="set-wa">Nomor WhatsApp Admin (format 628...)</label>
+              <input id="set-wa" type="text" required />
+            </div>
+            <div class="form-group">
+              <label for="set-new-pass">Ubah Password Pemilik (kosongkan jika tetap)</label>
+              <input id="set-new-pass" type="password" placeholder="Minimal 4 karakter" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-block">Simpan Pengaturan</button>
+            <p id="set-feedback" class="muted" style="margin-top:8px;"></p>
+          </form>
+        </div>
+      </div>
+
+      <!-- Tabel Tagihan Masuk -->
+      <div class="card" style="margin-top:20px;">
+        <div class="toolbar">
+          <h3>🧾 Daftar Tagihan &amp; Konfirmasi Pembayaran</h3>
+          <button id="btn-refresh-owner" class="btn btn-outline">↻ Muat Ulang Data</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>No. Tagihan</th>
+                <th>Pembeli</th>
+                <th>Metode &amp; Bukti</th>
+                <th>Nominal</th>
+                <th>Status</th>
+                <th>Aksi Pemilik</th>
+              </tr>
+            </thead>
+            <tbody id="owner-invoices-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tabel Pelanggan & Lisensi -->
+      <div class="card" style="margin-top:20px;">
+        <h3>🔑 Daftar Pelanggan &amp; Masa Aktif Lisensi</h3>
+        <div class="table-wrap" style="margin-top:12px;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Pelanggan</th>
+                <th>Kode Lisensi</th>
+                <th>Status</th>
+                <th>Masa Aktif (Berakhir)</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="owner-subs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const loginCard = document.getElementById('owner-login-card');
+      const dash = document.getElementById('owner-dashboard');
+      const loginForm = document.getElementById('owner-login-form');
+      const loginErr = document.getElementById('owner-login-error');
+      const btnLogout = document.getElementById('btn-owner-logout');
+
+      function fmtRp(v) {
+        return 'Rp ' + Number(v || 0).toLocaleString('id-ID');
+      }
+
+      async function loadOwnerDashboard() {
+        const res = await fetch('/api/owner/dashboard');
+        if (res.status === 401) {
+          loginCard.classList.remove('hidden');
+          dash.classList.add('hidden');
+          btnLogout.classList.add('hidden');
+          return;
+        }
+        const data = await res.json();
+        loginCard.classList.add('hidden');
+        dash.classList.remove('hidden');
+        btnLogout.classList.remove('hidden');
+
+        document.getElementById('own-stat-revenue').textContent = fmtRp(data.stats.totalRevenueIdr);
+        document.getElementById('own-stat-active').textContent = data.stats.activeCount;
+        document.getElementById('own-stat-pending').textContent = data.stats.pendingInvoicesCount;
+        document.getElementById('own-stat-expired').textContent = data.stats.expiredCount;
+
+        document.getElementById('set-price').value = data.settings.priceIdr;
+        document.getElementById('set-bank').value = data.settings.bankInfo;
+        document.getElementById('set-ewallet').value = data.settings.ewalletInfo;
+        document.getElementById('set-wa').value = data.settings.whatsappAdmin;
+
+        const invBody = document.getElementById('owner-invoices-tbody');
+        invBody.innerHTML = '';
+        if (data.invoices.length === 0) {
+          invBody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#64748b;">Belum ada tagihan masuk.</td></tr>';
+        } else {
+          data.invoices.forEach(inv => {
+            const tr = document.createElement('tr');
+            const actionHtml = (inv.status === 'waiting_payment' || inv.status === 'waiting_verification')
+              ? `<button class="btn btn-success" style="padding:6px 10px;font-size:0.78rem;" data-verify="approve" data-inv="${inv.invoice_id}">✅ Verifikasi Lunas</button>
+                 <button class="btn btn-danger-outline" style="padding:6px 10px;font-size:0.78rem;" data-verify="reject" data-inv="${inv.invoice_id}">Tolak</button>`
+              : `<span class="muted">${inv.status === 'paid' ? 'Terverifikasi' : 'Ditolak'}</span>`;
+
+            tr.innerHTML = `
+              <td><strong>${inv.invoice_id}</strong><br><small class="muted">${new Date(inv.created_at).toLocaleString('id-ID')}</small></td>
+              <td><strong>${inv.customer_name}</strong><br><small>${inv.email}</small></td>
+              <td>${inv.payment_method}<br><small class="muted">${inv.proof_note || '-'}</small></td>
+              <td><strong>${fmtRp(inv.amount_idr)}</strong></td>
+              <td><code>${inv.status}</code></td>
+              <td>${actionHtml}</td>
+            `;
+            invBody.appendChild(tr);
+          });
+        }
+
+        const subsBody = document.getElementById('owner-subs-tbody');
+        subsBody.innerHTML = '';
+        if (data.subscriptions.length === 0) {
+          subsBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#64748b;">Belum ada pelanggan.</td></tr>';
+        } else {
+          data.subscriptions.forEach(s => {
+            const tr = document.createElement('tr');
+            const expText = s.expiresAt ? new Date(s.expiresAt).toLocaleDateString('id-ID') + ` (${s.daysLeft} hari)` : '-';
+            tr.innerHTML = `
+              <td><strong>${s.customerName}</strong><br><small>${s.email}</small></td>
+              <td><code>${s.licenseKey}</code></td>
+              <td><strong>${s.status.toUpperCase()}</strong></td>
+              <td>${expText}</td>
+              <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-primary" style="padding:5px 9px;font-size:0.78rem;" data-sub-act="extend_30" data-sub="${s.id}">+30 Hari</button>
+                ${s.status === 'active'
+                  ? `<button class="btn btn-danger-outline" style="padding:5px 9px;font-size:0.78rem;" data-sub-act="suspend" data-sub="${s.id}">Nonaktifkan</button>`
+                  : `<button class="btn btn-success" style="padding:5px 9px;font-size:0.78rem;" data-sub-act="activate" data-sub="${s.id}">Aktifkan</button>`
+                }
+              </td>
+            `;
+            subsBody.appendChild(tr);
+          });
+        }
+      }
+
+      loginForm.addEventListener('submit', async e => {
+        e.preventDefault();
+        loginErr.classList.add('hidden');
+        const password = document.getElementById('owner-password-input').value;
+        const res = await fetch('/api/owner/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          loginErr.textContent = data.error || 'Login gagal.';
+          loginErr.classList.remove('hidden');
+          return;
+        }
+        loadOwnerDashboard();
+      });
+
+      btnLogout.addEventListener('click', async () => {
+        await fetch('/api/owner/logout', { method: 'POST' });
+        loadOwnerDashboard();
+      });
+
+      document.getElementById('btn-refresh-owner').addEventListener('click', loadOwnerDashboard);
+
+      document.getElementById('owner-invoices-tbody').addEventListener('click', async e => {
+        const btn = e.target.closest('button[data-verify]');
+        if (!btn) return;
+        const res = await fetch('/api/owner/verify-invoice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ invoiceId: btn.dataset.inv, action: btn.dataset.verify })
+        });
+        if (res.ok) loadOwnerDashboard();
+      });
+
+      document.getElementById('owner-subs-tbody').addEventListener('click', async e => {
+        const btn = e.target.closest('button[data-sub-act]');
+        if (!btn) return;
+        const res = await fetch('/api/owner/subscription-action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ subscriptionId: Number(btn.dataset.sub), action: btn.dataset.subAct })
+        });
+        if (res.ok) loadOwnerDashboard();
+      });
+
+      document.getElementById('owner-create-license-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const res = await fetch('/api/owner/create-license', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customerName: document.getElementById('cl-name').value.trim(),
+            email: document.getElementById('cl-email').value.trim(),
+            phone: document.getElementById('cl-phone').value.trim()
+          })
+        });
+        const data = await res.json();
+        const box = document.getElementById('cl-result');
+        box.classList.remove('hidden');
+        if (!res.ok) {
+          box.textContent = data.error || 'Gagal membuat lisensi.';
+          return;
+        }
+        box.innerHTML = `<div>✅ Lisensi Aktif Dibuat! Kode Lisensi: <strong><code>${data.licenseKey}</code></strong> (Berlaku 30 hari)</div>`;
+        e.target.reset();
+        loadOwnerDashboard();
+      });
+
+      document.getElementById('owner-settings-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const res = await fetch('/api/owner/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            priceIdr: Number(document.getElementById('set-price').value),
+            bankInfo: document.getElementById('set-bank').value,
+            ewalletInfo: document.getElementById('set-ewallet').value,
+            whatsappAdmin: document.getElementById('set-wa').value,
+            newOwnerPassword: document.getElementById('set-new-pass').value
+          })
+        });
+        const fb = document.getElementById('set-feedback');
+        fb.textContent = res.ok ? '✅ Pengaturan berhasil disimpan.' : '❌ Gagal menyimpan.';
+        if (res.ok) {
+          document.getElementById('set-new-pass').value = '';
+          loadOwnerDashboard();
+        }
+      });
+
+      loadOwnerDashboard();
+    })();
+  </script>
+</body>
+</html>
