@@ -1,204 +1,73 @@
 #!/usr/bin/env python3
 """
 Server Privat Khusus Panel Pemilik — SAS SMP Anti-Curang.
-Berjalan di folder terpisah (default port 9090) agar pembeli aplikasi utama
-tidak dapat melihat atau mengakses Panel Pemilik sama sekali.
+Berjalan secara lokal (default port 9090, Jalankan_Panel_Pemilik.command memakai 9091)
+dan berbagi logika API yang sama dengan Vercel Serverless Function di api/owner.py.
 """
-import datetime
-import http.cookies
+import errno
 import http.server
 import json
 import os
-import secrets
-import socketserver
-import sqlite3
+import socket
 import sys
+import threading
 import urllib.parse
 import webbrowser
 from functools import partial
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 9090
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
-# Database auth pemilik disimpan terpisah di folder Panel Pemilik
-OWNER_DATA_DIR = os.path.join(BASE_DIR, "data")
-OWNER_AUTH_DB = os.path.join(OWNER_DATA_DIR, "owner_auth.db")
-
-# Database langganan bersama menunjuk ke folder "aplikasi anti curang" (bisa dioverride via env SAS_BILLING_DB)
-DEFAULT_BILLING_DB = os.path.abspath(
-    os.path.join(BASE_DIR, "..", "aplikasi anti curang", "data", "sas_billing.db")
+from api._core import (  # noqa: E402
+    BILLING_DB_PATH,
+    DEFAULT_OWNER_PASSWORD,
+    get_storage_mode,
+    handle_owner_get,
+    handle_owner_post,
+    init_dbs,
+    resolve_owner_action,
 )
-BILLING_DB_PATH = os.environ.get("SAS_BILLING_DB", DEFAULT_BILLING_DB)
 
-DEFAULT_PRICE_IDR = 100000
-DEFAULT_DURATION_DAYS = 30
-DEFAULT_OWNER_PASSWORD = os.environ.get("SAS_OWNER_PASSWORD", "OWNER2026")
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 9090
 
 
-def utc_now():
-    return datetime.datetime.now(datetime.timezone.utc)
-
-
-def utc_iso(dt=None):
-    if dt is None:
-        dt = utc_now()
-    return dt.replace(microsecond=0).isoformat()
-
-
-def parse_iso(val):
-    if not val:
-        return None
+def safe_print(*args, **kwargs):
+    """Print safely even when stdout/stderr is detached or closed."""
     try:
-        dt = datetime.datetime.fromisoformat(val)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=datetime.timezone.utc)
-        return dt
-    except Exception:
-        return None
+        print(*args, **kwargs)
+    except OSError:
+        pass
 
 
-def generate_license_key():
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    parts = ["".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3)]
-    return "SAS-" + "-".join(parts)
+class OwnerHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        """Log handler exceptions safely even when stderr is closed."""
+        try:
+            super().handle_error(request, client_address)
+        except OSError:
+            pass
 
 
-def generate_invoice_id():
-    stamp = utc_now().strftime("%Y%m%d")
-    suffix = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(5))
-    return f"INV-{stamp}-{suffix}"
+class OwnerHTTPServerV6(OwnerHTTPServer):
+    address_family = socket.AF_INET6
 
-
-def get_auth_db():
-    os.makedirs(OWNER_DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(OWNER_AUTH_DB, timeout=10.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
-
-
-def get_billing_db():
-    os.makedirs(os.path.dirname(BILLING_DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(BILLING_DB_PATH, timeout=10.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
-
-
-def init_dbs():
-    auth_conn = get_auth_db()
-    auth_conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS owner_config (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS owner_sessions (
-            token TEXT PRIMARY KEY,
-            created_at TEXT NOT NULL
-        );
-        """
-    )
-    auth_conn.execute(
-        "INSERT OR IGNORE INTO owner_config (key, value) VALUES ('owner_password', ?)",
-        (DEFAULT_OWNER_PASSWORD,),
-    )
-    auth_conn.commit()
-    auth_conn.close()
-
-    bill_conn = get_billing_db()
-    bill_conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS subscriptions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            customer_name TEXT NOT NULL,
-            email TEXT NOT NULL,
-            phone TEXT DEFAULT '',
-            license_key TEXT UNIQUE NOT NULL,
-            status TEXT NOT NULL,
-            price_idr INTEGER NOT NULL DEFAULT 100000,
-            starts_at TEXT,
-            expires_at TEXT,
-            created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS invoices (
-            invoice_id TEXT PRIMARY KEY,
-            subscription_id INTEGER NOT NULL,
-            amount_idr INTEGER NOT NULL,
-            payment_method TEXT NOT NULL,
-            proof_note TEXT DEFAULT '',
-            status TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            verified_at TEXT,
-            FOREIGN KEY (subscription_id) REFERENCES subscriptions(id)
-        );
-        CREATE TABLE IF NOT EXISTS sessions (
-            token TEXT PRIMARY KEY,
-            subscription_id INTEGER NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (subscription_id) REFERENCES subscriptions(id)
-        );
-        """
-    )
-    defaults = {
-        "price_idr": str(DEFAULT_PRICE_IDR),
-        "duration_days": str(DEFAULT_DURATION_DAYS),
-        "bank_info": "Bank BCA 1234-567-890 a.n. Pengelola SAS SMP",
-        "ewallet_info": "QRIS / DANA / GoPay / OVO: 0812-0000-0000",
-        "whatsapp_admin": "6281200000000",
-    }
-    for k, v in defaults.items():
-        bill_conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
-    bill_conn.commit()
-    bill_conn.close()
-
-
-def get_settings(conn):
-    rows = conn.execute("SELECT key, value FROM settings").fetchall()
-    return {r["key"]: r["value"] for r in rows}
-
-
-def refresh_expiration(conn, sub_row):
-    if not sub_row:
-        return None
-    sub = dict(sub_row)
-    if sub["status"] == "active" and sub["expires_at"]:
-        exp = parse_iso(sub["expires_at"])
-        if exp and exp <= utc_now():
-            conn.execute("UPDATE subscriptions SET status = 'expired' WHERE id = ?", (sub["id"],))
-            conn.commit()
-            sub["status"] = "expired"
-    return sub
-
-
-def format_sub_public(sub):
-    if not sub:
-        return None
-    days_left = 0
-    if sub["expires_at"]:
-        exp = parse_iso(sub["expires_at"])
-        if exp:
-            diff = exp - utc_now()
-            days_left = max(0, int((diff.total_seconds() + 86399) // 86400))
-    return {
-        "id": sub["id"],
-        "customerName": sub["customer_name"],
-        "email": sub["email"],
-        "phone": sub["phone"],
-        "licenseKey": sub["license_key"],
-        "status": sub["status"],
-        "priceIdr": sub["price_idr"],
-        "startsAt": sub["starts_at"],
-        "expiresAt": sub["expires_at"],
-        "daysLeft": days_left,
-    }
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
 
 
 class OwnerHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        """Prevent BrokenPipeError/EIO from crashing the server when detached."""
+        try:
+            super().log_message(format, *args)
+        except OSError:
+            pass
+
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         super().end_headers()
@@ -223,288 +92,82 @@ class OwnerHandler(http.server.SimpleHTTPRequestHandler):
             return {}
         raw = self.rfile.read(length)
         try:
-            return json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"))
+            return data if isinstance(data, dict) else {}
         except Exception:
             return {}
 
-    def get_cookie(self, name):
-        raw_cookie = self.headers.get("Cookie", "")
-        if not raw_cookie:
-            return None
-        c = http.cookies.SimpleCookie()
-        try:
-            c.load(raw_cookie)
-        except Exception:
-            return None
-        return c[name].value if name in c else None
-
-    def is_owner_authenticated(self):
-        token = self.get_cookie("sas_owner_session")
-        if not token:
-            return False
-        conn = get_auth_db()
-        row = conn.execute("SELECT token FROM owner_sessions WHERE token = ?", (token,)).fetchone()
-        conn.close()
-        return row is not None
-
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
-        if path.startswith("/data/"):
-            self.send_json(403, {"error": "Forbidden"})
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
             return
-
-        if path == "/api/owner/dashboard":
-            if not self.is_owner_authenticated():
-                self.send_json(401, {"error": "Harus login sebagai pemilik aplikasi"})
+        if path.startswith("/data/") or path.startswith("/api/"):
+            if path.startswith("/api/owner"):
+                action = resolve_owner_action(self.path)
+                if action is None:
+                    self.send_json(404, {"error": "Endpoint tidak ditemukan"})
+                    return
+                code, payload, extra_headers = handle_owner_get(action, self.headers)
+                self.send_json(code, payload, extra_headers)
                 return
-
-            conn = get_billing_db()
-            settings = get_settings(conn)
-            all_subs = conn.execute("SELECT * FROM subscriptions ORDER BY id DESC").fetchall()
-            subs_list = [format_sub_public(refresh_expiration(conn, s)) for s in all_subs]
-
-            invoices = conn.execute(
-                """
-                SELECT i.*, s.customer_name, s.email, s.phone, s.license_key
-                FROM invoices i
-                JOIN subscriptions s ON s.id = i.subscription_id
-                ORDER BY i.created_at DESC
-                """
-            ).fetchall()
-            inv_list = [dict(r) for r in invoices]
-            conn.close()
-
-            active_count = sum(1 for s in subs_list if s["status"] == "active")
-            expired_count = sum(1 for s in subs_list if s["status"] == "expired")
-            pending_count = sum(1 for i in inv_list if i["status"] in ("waiting_payment", "waiting_verification"))
-            paid_total = sum(i["amount_idr"] for i in inv_list if i["status"] == "paid")
-
-            self.send_json(
-                200,
-                {
-                    "settings": {
-                        "priceIdr": int(settings.get("price_idr", DEFAULT_PRICE_IDR)),
-                        "durationDays": int(settings.get("duration_days", DEFAULT_DURATION_DAYS)),
-                        "bankInfo": settings.get("bank_info", ""),
-                        "ewalletInfo": settings.get("ewallet_info", ""),
-                        "whatsappAdmin": settings.get("whatsapp_admin", ""),
-                    },
-                    "stats": {
-                        "activeCount": active_count,
-                        "expiredCount": expired_count,
-                        "pendingInvoicesCount": pending_count,
-                        "totalRevenueIdr": paid_total,
-                    },
-                    "invoices": inv_list,
-                    "subscriptions": subs_list,
-                },
-            )
+            self.send_json(403, {"error": "Forbidden"})
             return
 
         return super().do_GET()
 
     def do_POST(self):
-        path = urllib.parse.urlparse(self.path).path
+        action = resolve_owner_action(self.path)
+        if action is None:
+            self.send_json(404, {"error": "Endpoint tidak ditemukan"})
+            return
         body = self.read_json_body()
-
-        if path == "/api/owner/login":
-            password = (body.get("password") or "").strip()
-            auth_conn = get_auth_db()
-            row = auth_conn.execute("SELECT value FROM owner_config WHERE key = 'owner_password'").fetchone()
-            expected = row["value"] if row else DEFAULT_OWNER_PASSWORD
-            if password != expected:
-                auth_conn.close()
-                self.send_json(401, {"error": "Password pemilik salah."})
-                return
-            token = secrets.token_urlsafe(32)
-            auth_conn.execute("INSERT INTO owner_sessions (token, created_at) VALUES (?, ?)", (token, utc_iso()))
-            auth_conn.commit()
-            auth_conn.close()
-            self.send_json(
-                200,
-                {"ok": True},
-                extra_headers=[("Set-Cookie", f"sas_owner_session={token}; HttpOnly; Path=/; SameSite=Lax")],
-            )
+        try:
+            code, payload, extra_headers = handle_owner_post(action, self.headers, body)
+        except Exception as exc:
+            self.send_json(500, {"error": f"Kesalahan server: {exc}"})
             return
-
-        if path == "/api/owner/logout":
-            token = self.get_cookie("sas_owner_session")
-            if token:
-                auth_conn = get_auth_db()
-                auth_conn.execute("DELETE FROM owner_sessions WHERE token = ?", (token,))
-                auth_conn.commit()
-                auth_conn.close()
-            self.send_json(
-                200,
-                {"ok": True},
-                extra_headers=[("Set-Cookie", "sas_owner_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax")],
-            )
-            return
-
-        if not self.is_owner_authenticated():
-            self.send_json(401, {"error": "Unauthorized"})
-            return
-
-        if path == "/api/owner/verify-invoice":
-            invoice_id = (body.get("invoiceId") or "").strip()
-            action = (body.get("action") or "approve").strip()
-            conn = get_billing_db()
-            inv = conn.execute("SELECT * FROM invoices WHERE invoice_id = ?", (invoice_id,)).fetchone()
-            if not inv:
-                conn.close()
-                self.send_json(404, {"error": "Invoice tidak ditemukan"})
-                return
-            settings = get_settings(conn)
-            duration_days = int(settings.get("duration_days", DEFAULT_DURATION_DAYS))
-            now = utc_now()
-            if action == "approve":
-                expires = now + datetime.timedelta(days=duration_days)
-                conn.execute(
-                    "UPDATE invoices SET status = 'paid', verified_at = ? WHERE invoice_id = ?",
-                    (utc_iso(now), invoice_id),
-                )
-                conn.execute(
-                    "UPDATE subscriptions SET status = 'active', starts_at = ?, expires_at = ? WHERE id = ?",
-                    (utc_iso(now), utc_iso(expires), inv["subscription_id"]),
-                )
-                conn.commit()
-                sub = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (inv["subscription_id"],)).fetchone()
-                conn.close()
-                self.send_json(200, {"ok": True, "licenseKey": sub["license_key"], "expiresAt": sub["expires_at"]})
-            else:
-                conn.execute(
-                    "UPDATE invoices SET status = 'rejected', verified_at = ? WHERE invoice_id = ?",
-                    (utc_iso(now), invoice_id),
-                )
-                conn.commit()
-                conn.close()
-                self.send_json(200, {"ok": True})
-            return
-
-        if path == "/api/owner/create-license":
-            name = (body.get("customerName") or "").strip()
-            email = (body.get("email") or "").strip().lower()
-            phone = (body.get("phone") or "").strip()
-            if len(name) < 2 or "@" not in email:
-                self.send_json(400, {"error": "Nama dan email valid wajib diisi."})
-                return
-            conn = get_billing_db()
-            settings = get_settings(conn)
-            price = int(settings.get("price_idr", DEFAULT_PRICE_IDR))
-            days = int(body.get("days") or settings.get("duration_days", DEFAULT_DURATION_DAYS))
-            now = utc_now()
-            expires = now + datetime.timedelta(days=days)
-            license_key = generate_license_key()
-            invoice_id = generate_invoice_id()
-
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO subscriptions (customer_name, email, phone, license_key, status, price_idr, starts_at, expires_at, created_at)
-                VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)
-                """,
-                (name, email, phone, license_key, price, utc_iso(now), utc_iso(expires), utc_iso(now)),
-            )
-            sub_id = cur.lastrowid
-            cur.execute(
-                """
-                INSERT INTO invoices (invoice_id, subscription_id, amount_idr, payment_method, proof_note, status, created_at, verified_at)
-                VALUES (?, ?, ?, 'Aktivasi Langsung Owner', 'Dibuat langsung oleh Pemilik', 'paid', ?, ?)
-                """,
-                (invoice_id, sub_id, price, utc_iso(now), utc_iso(now)),
-            )
-            conn.commit()
-            conn.close()
-            self.send_json(200, {"ok": True, "licenseKey": license_key, "expiresAt": utc_iso(expires)})
-            return
-
-        if path == "/api/owner/subscription-action":
-            sub_id = int(body.get("subscriptionId") or 0)
-            action = (body.get("action") or "").strip()
-            conn = get_billing_db()
-            sub = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
-            if not sub:
-                conn.close()
-                self.send_json(404, {"error": "Pelanggan tidak ditemukan"})
-                return
-            settings = get_settings(conn)
-            price = int(settings.get("price_idr", DEFAULT_PRICE_IDR))
-            days = int(settings.get("duration_days", DEFAULT_DURATION_DAYS))
-            now = utc_now()
-            if action == "extend_30":
-                base = parse_iso(sub["expires_at"])
-                if not base or base < now:
-                    base = now
-                new_exp = base + datetime.timedelta(days=days)
-                conn.execute(
-                    "UPDATE subscriptions SET status = 'active', starts_at = COALESCE(starts_at, ?), expires_at = ? WHERE id = ?",
-                    (utc_iso(now), utc_iso(new_exp), sub_id),
-                )
-                conn.execute(
-                    """
-                    INSERT INTO invoices (invoice_id, subscription_id, amount_idr, payment_method, proof_note, status, created_at, verified_at)
-                    VALUES (?, ?, ?, 'Perpanjangan Bulanan', 'Perpanjangan +30 hari oleh Owner', 'paid', ?, ?)
-                    """,
-                    (generate_invoice_id(), sub_id, price, utc_iso(now), utc_iso(now)),
-                )
-            elif action == "suspend":
-                conn.execute("UPDATE subscriptions SET status = 'suspended' WHERE id = ?", (sub_id,))
-            elif action == "activate":
-                exp = parse_iso(sub["expires_at"])
-                if not exp or exp <= now:
-                    exp = now + datetime.timedelta(days=days)
-                conn.execute(
-                    "UPDATE subscriptions SET status = 'active', expires_at = ? WHERE id = ?",
-                    (utc_iso(exp), sub_id),
-                )
-            conn.commit()
-            conn.close()
-            self.send_json(200, {"ok": True})
-            return
-
-        if path == "/api/owner/settings":
-            conn = get_billing_db()
-            updates = {
-                "price_idr": str(max(1000, int(body.get("priceIdr") or DEFAULT_PRICE_IDR))),
-                "bank_info": (body.get("bankInfo") or "").strip(),
-                "ewallet_info": (body.get("ewalletInfo") or "").strip(),
-                "whatsapp_admin": (body.get("whatsappAdmin") or "").strip(),
-            }
-            for k, v in updates.items():
-                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, v))
-            conn.commit()
-            conn.close()
-
-            new_pass = (body.get("newOwnerPassword") or "").strip()
-            if len(new_pass) >= 4:
-                auth_conn = get_auth_db()
-                auth_conn.execute(
-                    "INSERT OR REPLACE INTO owner_config (key, value) VALUES ('owner_password', ?)",
-                    (new_pass,),
-                )
-                auth_conn.commit()
-                auth_conn.close()
-            self.send_json(200, {"ok": True})
-            return
-
-        self.send_json(404, {"error": "Endpoint tidak ditemukan"})
+        self.send_json(code, payload, extra_headers)
 
 
 def main():
     init_dbs()
     handler = partial(OwnerHandler, directory=BASE_DIR)
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("127.0.0.1", PORT), handler) as httpd:
-        url = f"http://localhost:{PORT}"
-        print(f"Panel Pemilik Privat berjalan di {url}")
-        print(f"Database langganan bersama: {BILLING_DB_PATH}")
-        print(f"Password default awal: {DEFAULT_OWNER_PASSWORD}")
+    url = f"http://localhost:{PORT}"
+    try:
+        httpd = OwnerHTTPServer(("127.0.0.1", PORT), handler)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            safe_print(f"Port {PORT} sudah digunakan. Membuka {url} ...")
+            if "--open" in sys.argv:
+                webbrowser.open(url)
+            return
+        raise
+
+    httpd_v6 = None
+    try:
+        httpd_v6 = OwnerHTTPServerV6(("::1", PORT), handler)
+        t_v6 = threading.Thread(target=httpd_v6.serve_forever, daemon=True)
+        t_v6.start()
+    except OSError:
+        httpd_v6 = None
+
+    with httpd:
+        safe_print(f"Panel Pemilik Privat berjalan di {url}")
+        safe_print(f"Mode penyimpanan: {get_storage_mode()}")
+        safe_print(f"Database langganan bersama: {BILLING_DB_PATH}")
+        safe_print(f"Password default awal: {DEFAULT_OWNER_PASSWORD}")
         if "--open" in sys.argv:
             webbrowser.open(url)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
-            print("\nServer Panel Pemilik dihentikan.")
+            safe_print("\nServer Panel Pemilik dihentikan.")
+        finally:
+            if httpd_v6 is not None:
+                httpd_v6.shutdown()
+                httpd_v6.server_close()
 
 
 if __name__ == "__main__":
