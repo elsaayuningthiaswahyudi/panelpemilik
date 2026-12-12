@@ -169,3 +169,62 @@ body {
 @media (max-width: 900px) {
   .owner-two-col { grid-template-columns: 1fr; }
 }
+
+.bank-accounts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.bank-account-row {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr 1.15fr auto;
+  gap: 6px;
+  align-items: center;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.bank-account-row input {
+  padding: 8px 10px;
+  font-size: 0.85rem;
+}
+
+.bank-account-row .btn-del-bank {
+  padding: 7px 10px;
+  font-size: 0.82rem;
+}
+
+.qris-upload-box {
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.qris-preview-wrap {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.qris-preview-img {
+  width: 120px;
+  height: 120px;
+  object-fit: contain;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+@media (max-width: 640px) {
+  .bank-account-row {
+    grid-template-columns: 1fr;
+  }
+}

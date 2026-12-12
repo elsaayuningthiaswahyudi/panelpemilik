@@ -90,12 +90,28 @@
               <input id="set-price" type="number" min="1000" step="1000" required />
             </div>
             <div class="form-group">
-              <label for="set-bank">Info Transfer Bank Anda</label>
-              <input id="set-bank" type="text" required />
+              <label>Rekening Bank Tujuan Transfer</label>
+              <div id="bank-accounts-list" class="bank-accounts-list"></div>
+              <button id="btn-add-bank-account" type="button" class="btn btn-outline" style="padding:7px 12px;font-size:0.84rem;">+ Tambah Rekening Bank</button>
+              <input id="set-bank" type="hidden" />
             </div>
             <div class="form-group">
-              <label for="set-ewallet">Info QRIS / E-Wallet Anda</label>
+              <label for="set-ewallet">Info QRIS / E-Wallet (Teks)</label>
               <input id="set-ewallet" type="text" required />
+            </div>
+            <div class="form-group">
+              <label for="set-qris-file">Gambar QR QRIS (Opsional — Ditampilkan ke Pembeli)</label>
+              <div class="qris-upload-box">
+                <input id="set-qris-file" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" />
+                <input id="set-qris-url" type="url" placeholder="Atau tempel URL gambar QRIS (https://...)" style="margin-top:8px;" />
+                <div id="qris-preview-wrap" class="qris-preview-wrap hidden">
+                  <img id="qris-preview-img" class="qris-preview-img" alt="Preview QR QRIS" />
+                  <div>
+                    <p class="muted" style="margin-bottom:6px;"><small>QRIS aktif dan akan tampil saat pembeli memilih metode QRIS.</small></p>
+                    <button id="btn-clear-qris" type="button" class="btn btn-danger-outline" style="padding:6px 10px;font-size:0.8rem;">🗑️ Hapus QR QRIS</button>
+                  </div>
+                </div>
+              </div>
             </div>
             <div class="form-group">
               <label for="set-wa">Nomor WhatsApp Admin (format 628...)</label>
@@ -176,6 +192,106 @@
           .replace(/'/g, '&#39;');
       }
 
+      const bankListEl = document.getElementById('bank-accounts-list');
+      const qrisFileEl = document.getElementById('set-qris-file');
+      const qrisUrlEl = document.getElementById('set-qris-url');
+      const qrisPreviewWrap = document.getElementById('qris-preview-wrap');
+      const qrisPreviewImg = document.getElementById('qris-preview-img');
+      let currentQrisImage = '';
+
+      function updateQrisPreview(src) {
+        currentQrisImage = (src || '').trim();
+        if (currentQrisImage) {
+          qrisPreviewImg.src = currentQrisImage;
+          qrisPreviewWrap.classList.remove('hidden');
+          if (currentQrisImage.startsWith('http://') || currentQrisImage.startsWith('https://')) {
+            qrisUrlEl.value = currentQrisImage;
+          } else {
+            qrisUrlEl.value = '';
+          }
+        } else {
+          qrisPreviewImg.removeAttribute('src');
+          qrisPreviewWrap.classList.add('hidden');
+          qrisUrlEl.value = '';
+        }
+      }
+
+      function addBankAccountRow(acc) {
+        const row = document.createElement('div');
+        row.className = 'bank-account-row';
+        row.innerHTML = `
+          <input type="text" class="ba-name" placeholder="Nama Bank (mis. Bank BCA)" value="${escHtml(acc && acc.bankName || '')}" />
+          <input type="text" class="ba-number" placeholder="No. Rekening" value="${escHtml(acc && acc.accountNumber || '')}" />
+          <input type="text" class="ba-holder" placeholder="Atas Nama (a.n.)" value="${escHtml(acc && acc.accountHolder || '')}" />
+          <button type="button" class="btn btn-danger-outline btn-del-bank" title="Hapus Rekening">✕</button>
+        `;
+        row.querySelector('.btn-del-bank').addEventListener('click', () => {
+          row.remove();
+          if (bankListEl.children.length === 0) addBankAccountRow();
+        });
+        bankListEl.appendChild(row);
+      }
+
+      function renderBankAccounts(accounts, fallbackInfo) {
+        bankListEl.innerHTML = '';
+        if (Array.isArray(accounts) && accounts.length > 0) {
+          accounts.forEach(acc => addBankAccountRow(acc));
+        } else if (fallbackInfo) {
+          addBankAccountRow({ bankName: fallbackInfo, accountNumber: '', accountHolder: '' });
+        } else {
+          addBankAccountRow();
+        }
+      }
+
+      function collectBankAccounts() {
+        const rows = Array.from(bankListEl.querySelectorAll('.bank-account-row'));
+        return rows.map(r => ({
+          bankName: r.querySelector('.ba-name').value.trim(),
+          accountNumber: r.querySelector('.ba-number').value.trim(),
+          accountHolder: r.querySelector('.ba-holder').value.trim()
+        })).filter(a => a.bankName || a.accountNumber);
+      }
+
+      function compressImageFileToDataUrl(file) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+          reader.onload = () => {
+            const rawUrl = String(reader.result || '');
+            if (file.type === 'image/svg+xml' || rawUrl.length <= 280000) {
+              resolve(rawUrl);
+              return;
+            }
+            const img = new Image();
+            img.onerror = () => reject(new Error('File bukan gambar yang valid.'));
+            img.onload = () => {
+              const maxSide = 720;
+              let w = img.width || 512;
+              let h = img.height || 512;
+              if (w > maxSide || h > maxSide) {
+                const ratio = Math.min(maxSide / w, maxSide / h);
+                w = Math.max(1, Math.round(w * ratio));
+                h = Math.max(1, Math.round(h * ratio));
+              }
+              const canvas = document.createElement('canvas');
+              canvas.width = w;
+              canvas.height = h;
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, w, h);
+              ctx.drawImage(img, 0, 0, w, h);
+              let out = canvas.toDataURL('image/png');
+              if (out.length > 480000) {
+                out = canvas.toDataURL('image/jpeg', 0.86);
+              }
+              resolve(out);
+            };
+            img.src = rawUrl;
+          };
+          reader.readAsDataURL(file);
+        });
+      }
+
       async function postJson(url, payload) {
         const res = await fetch(url, {
           method: 'POST',
@@ -241,9 +357,11 @@
         document.getElementById('own-stat-expired').textContent = data.stats.expiredCount;
 
         document.getElementById('set-price').value = data.settings.priceIdr;
-        document.getElementById('set-bank').value = data.settings.bankInfo;
-        document.getElementById('set-ewallet').value = data.settings.ewalletInfo;
-        document.getElementById('set-wa').value = data.settings.whatsappAdmin;
+        document.getElementById('set-bank').value = data.settings.bankInfo || '';
+        renderBankAccounts(data.settings.bankAccounts, data.settings.bankInfo);
+        document.getElementById('set-ewallet').value = data.settings.ewalletInfo || '';
+        updateQrisPreview(data.settings.qrisImage || '');
+        document.getElementById('set-wa').value = data.settings.whatsappAdmin || '';
 
         const invBody = document.getElementById('owner-invoices-tbody');
         invBody.innerHTML = '';
@@ -392,12 +510,49 @@
         loadOwnerDashboard();
       });
 
+      document.getElementById('btn-add-bank-account').addEventListener('click', () => addBankAccountRow());
+
+      qrisFileEl.addEventListener('change', async () => {
+        const file = qrisFileEl.files && qrisFileEl.files[0];
+        if (!file) return;
+        const fb = document.getElementById('set-feedback');
+        try {
+          const dataUrl = await compressImageFileToDataUrl(file);
+          updateQrisPreview(dataUrl);
+          fb.textContent = 'ℹ️ QR QRIS siap disimpan. Klik "Simpan Pengaturan" untuk menerapkan.';
+        } catch (err) {
+          fb.textContent = '❌ ' + (err.message || 'Gagal memuat gambar QRIS.');
+        }
+      });
+
+      qrisUrlEl.addEventListener('input', () => {
+        const url = qrisUrlEl.value.trim();
+        if (url.startsWith('http://') || url.startsWith('https://')) {
+          currentQrisImage = url;
+          qrisPreviewImg.src = url;
+          qrisPreviewWrap.classList.remove('hidden');
+        } else if (!url && !currentQrisImage.startsWith('data:')) {
+          updateQrisPreview('');
+        }
+      });
+
+      document.getElementById('btn-clear-qris').addEventListener('click', () => {
+        qrisFileEl.value = '';
+        updateQrisPreview('');
+        document.getElementById('set-feedback').textContent = 'ℹ️ QR QRIS dihapus. Klik "Simpan Pengaturan" untuk menyimpan.';
+      });
+
       document.getElementById('owner-settings-form').addEventListener('submit', async e => {
         e.preventDefault();
+        const bankAccounts = collectBankAccounts();
+        const manualUrl = qrisUrlEl.value.trim();
+        const qrisToSave = manualUrl || currentQrisImage;
         const { res, data } = await postJson('/api/owner/settings', {
           priceIdr: Number(document.getElementById('set-price').value),
           bankInfo: document.getElementById('set-bank').value,
+          bankAccounts,
           ewalletInfo: document.getElementById('set-ewallet').value,
+          qrisImage: qrisToSave,
           whatsappAdmin: document.getElementById('set-wa').value,
           newOwnerPassword: document.getElementById('set-new-pass').value
         });
@@ -405,6 +560,7 @@
         fb.textContent = res.ok ? '✅ Pengaturan berhasil disimpan.' : ('❌ ' + (data.error || 'Gagal menyimpan.'));
         if (res.ok) {
           document.getElementById('set-new-pass').value = '';
+          qrisFileEl.value = '';
           loadOwnerDashboard();
         }
       });

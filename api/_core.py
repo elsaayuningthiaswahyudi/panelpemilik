@@ -37,9 +37,76 @@ DEFAULT_SETTINGS = {
     "price_idr": str(DEFAULT_PRICE_IDR),
     "duration_days": str(DEFAULT_DURATION_DAYS),
     "bank_info": "Bank BCA 1234-567-890 a.n. Pengelola SAS SMP",
+    "bank_accounts": json.dumps(
+        [{"bankName": "Bank BCA", "accountNumber": "1234-567-890", "accountHolder": "Pengelola SAS SMP"}],
+        ensure_ascii=False,
+    ),
     "ewallet_info": "QRIS / DANA / GoPay / OVO: 0812-0000-0000",
+    "qris_image": "",
     "whatsapp_admin": "6281200000000",
 }
+
+MAX_QRIS_IMAGE_LEN = 700000
+
+
+def parse_bank_accounts(raw_val):
+    if not raw_val:
+        return []
+    try:
+        items = json.loads(raw_val) if isinstance(raw_val, str) else raw_val
+    except Exception:
+        return []
+    if not isinstance(items, list):
+        return []
+    cleaned = []
+    for item in items[:20]:
+        if not isinstance(item, dict):
+            continue
+        bank_name = str(item.get("bankName") or "").strip()[:80]
+        acc_num = str(item.get("accountNumber") or "").strip()[:60]
+        acc_holder = str(item.get("accountHolder") or "").strip()[:100]
+        if bank_name or acc_num:
+            cleaned.append(
+                {
+                    "bankName": bank_name,
+                    "accountNumber": acc_num,
+                    "accountHolder": acc_holder,
+                }
+            )
+    return cleaned
+
+
+def format_bank_accounts_summary(accounts):
+    parts = []
+    for acc in accounts:
+        seg = " ".join(x for x in (acc.get("bankName", ""), acc.get("accountNumber", "")) if x).strip()
+        if acc.get("accountHolder"):
+            seg = f"{seg} a.n. {acc['accountHolder']}".strip()
+        if seg:
+            parts.append(seg)
+    return " | ".join(parts)
+
+
+def sanitize_qris_image(val):
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    if s.startswith(("https://", "http://")) and len(s) <= 2048:
+        return s
+    lower = s[:64].lower()
+    allowed_prefixes = (
+        "data:image/png;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/jpg;base64,",
+        "data:image/webp;base64,",
+        "data:image/gif;base64,",
+        "data:image/svg+xml;base64,",
+    )
+    if lower.startswith(allowed_prefixes):
+        if len(s) > MAX_QRIS_IMAGE_LEN:
+            raise ValueError("Ukuran gambar QR QRIS terlalu besar. Gunakan gambar di bawah 500 KB.")
+        return s
+    raise ValueError("Format gambar QR QRIS tidak valid. Gunakan file gambar (PNG/JPG/WebP) atau URL http/https.")
 
 _PG_INITIALIZED = False
 
@@ -478,7 +545,9 @@ def _dashboard_payload():
                 "priceIdr": int(DEFAULT_SETTINGS["price_idr"]),
                 "durationDays": int(DEFAULT_SETTINGS["duration_days"]),
                 "bankInfo": DEFAULT_SETTINGS["bank_info"],
+                "bankAccounts": parse_bank_accounts(DEFAULT_SETTINGS["bank_accounts"]),
                 "ewalletInfo": DEFAULT_SETTINGS["ewallet_info"],
+                "qrisImage": DEFAULT_SETTINGS["qris_image"],
                 "whatsappAdmin": DEFAULT_SETTINGS["whatsapp_admin"],
             },
             "stats": {
@@ -534,7 +603,9 @@ def _dashboard_payload():
             "priceIdr": int(settings.get("price_idr", DEFAULT_PRICE_IDR)),
             "durationDays": int(settings.get("duration_days", DEFAULT_DURATION_DAYS)),
             "bankInfo": settings.get("bank_info", ""),
+            "bankAccounts": parse_bank_accounts(settings.get("bank_accounts", "")),
             "ewalletInfo": settings.get("ewallet_info", ""),
+            "qrisImage": settings.get("qris_image", ""),
             "whatsappAdmin": settings.get("whatsapp_admin", ""),
         },
         "stats": {
@@ -840,10 +911,20 @@ def handle_owner_post(action: str, headers, body: dict):
         return 200, {"ok": True}, None
 
     if action == "settings":
+        bank_accounts = parse_bank_accounts(body.get("bankAccounts"))
+        bank_info_raw = (body.get("bankInfo") or "").strip()
+        bank_info_final = format_bank_accounts_summary(bank_accounts) if bank_accounts else bank_info_raw
+        try:
+            qris_image = sanitize_qris_image(body.get("qrisImage"))
+        except ValueError as exc:
+            return 400, {"error": str(exc)}, None
+
         updates = {
             "price_idr": str(max(1000, int(body.get("priceIdr") or DEFAULT_PRICE_IDR))),
-            "bank_info": (body.get("bankInfo") or "").strip(),
+            "bank_info": bank_info_final,
+            "bank_accounts": json.dumps(bank_accounts, ensure_ascii=False),
             "ewallet_info": (body.get("ewalletInfo") or "").strip(),
+            "qris_image": qris_image,
             "whatsapp_admin": (body.get("whatsappAdmin") or "").strip(),
         }
         new_pass = (body.get("newOwnerPassword") or "").strip()
