@@ -263,7 +263,7 @@
               <td>${escHtml(inv.payment_method)}<br><small class="muted">${escHtml(inv.proof_note || '-')}</small></td>
               <td><strong>${fmtRp(inv.amount_idr)}</strong></td>
               <td><code>${escHtml(inv.status)}</code></td>
-              <td>${actionHtml}</td>
+              <td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${actionHtml}<button class="btn btn-danger-outline" style="padding:5px 9px;font-size:0.78rem;" data-del-inv="${escHtml(inv.invoice_id)}" title="Hapus Tagihan">🗑️ Hapus</button></div></td>
             `;
             invBody.appendChild(tr);
           });
@@ -288,6 +288,7 @@
                   ? `<button class="btn btn-danger-outline" style="padding:5px 9px;font-size:0.78rem;" data-sub-act="suspend" data-sub="${escHtml(s.id)}">Nonaktifkan</button>`
                   : `<button class="btn btn-success" style="padding:5px 9px;font-size:0.78rem;" data-sub-act="activate" data-sub="${escHtml(s.id)}">Aktifkan</button>`
                 }
+                <button class="btn btn-danger-outline" style="padding:5px 9px;font-size:0.78rem;" data-sub-act="delete" data-sub="${escHtml(s.id)}" data-sub-name="${escHtml(s.customerName)}" title="Hapus Pelanggan">🗑️ Hapus</button>
               </td>
             `;
             subsBody.appendChild(tr);
@@ -330,6 +331,18 @@
       document.getElementById('btn-refresh-owner').addEventListener('click', loadOwnerDashboard);
 
       document.getElementById('owner-invoices-tbody').addEventListener('click', async e => {
+        const delBtn = e.target.closest('button[data-del-inv]');
+        if (delBtn) {
+          const invId = delBtn.dataset.delInv;
+          if (!confirm(`Hapus data tagihan ${invId}?`)) return;
+          const { res, data } = await postJson('/api/owner/delete-invoice', { invoiceId: invId });
+          if (!res.ok) {
+            alert(data.error || 'Gagal menghapus tagihan.');
+            return;
+          }
+          loadOwnerDashboard();
+          return;
+        }
         const btn = e.target.closest('button[data-verify]');
         if (!btn) return;
         const { res, data } = await postJson('/api/owner/verify-invoice', {
@@ -346,6 +359,10 @@
       document.getElementById('owner-subs-tbody').addEventListener('click', async e => {
         const btn = e.target.closest('button[data-sub-act]');
         if (!btn) return;
+        if (btn.dataset.subAct === 'delete') {
+          const name = btn.dataset.subName || ('ID #' + btn.dataset.sub);
+          if (!confirm(`Hapus pelanggan "${name}" beserta seluruh tagihan dan sesi lisensinya?`)) return;
+        }
         const { res, data } = await postJson('/api/owner/subscription-action', {
           subscriptionId: Number(btn.dataset.sub),
           action: btn.dataset.subAct

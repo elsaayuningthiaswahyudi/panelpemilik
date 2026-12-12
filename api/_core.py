@@ -660,6 +660,28 @@ def handle_owner_post(action: str, headers, body: dict):
         conn.close()
         return 200, {"ok": True}, None
 
+    if action == "delete-invoice":
+        invoice_id = (body.get("invoiceId") or "").strip()
+        if not invoice_id:
+            return 400, {"error": "invoiceId wajib diisi."}, None
+        if mode == "postgres":
+            init_pg_db()
+            with get_pg_conn() as conn:
+                cur = conn.execute("DELETE FROM invoices WHERE invoice_id = %s", (invoice_id,))
+                if cur.rowcount == 0:
+                    return 404, {"error": "Tagihan tidak ditemukan."}, None
+                conn.commit()
+                return 200, {"ok": True}, None
+        init_sqlite_dbs()
+        conn = get_billing_db()
+        cur = conn.execute("DELETE FROM invoices WHERE invoice_id = ?", (invoice_id,))
+        if cur.rowcount == 0:
+            conn.close()
+            return 404, {"error": "Tagihan tidak ditemukan."}, None
+        conn.commit()
+        conn.close()
+        return 200, {"ok": True}, None
+
     if action == "create-license":
         name = (body.get("customerName") or "").strip()
         email = (body.get("email") or "").strip().lower()
@@ -762,6 +784,12 @@ def handle_owner_post(action: str, headers, body: dict):
                         "UPDATE subscriptions SET status = 'active', expires_at = %s WHERE id = %s",
                         (utc_iso(exp), sub_id),
                     )
+                elif sub_action == "delete":
+                    conn.execute("DELETE FROM sessions WHERE subscription_id = %s", (sub_id,))
+                    conn.execute("DELETE FROM invoices WHERE subscription_id = %s", (sub_id,))
+                    conn.execute("DELETE FROM subscriptions WHERE id = %s", (sub_id,))
+                else:
+                    return 400, {"error": "Aksi tidak dikenal."}, None
                 conn.commit()
                 return 200, {"ok": True}, None
 
@@ -800,6 +828,13 @@ def handle_owner_post(action: str, headers, body: dict):
                 "UPDATE subscriptions SET status = 'active', expires_at = ? WHERE id = ?",
                 (utc_iso(exp), sub_id),
             )
+        elif sub_action == "delete":
+            conn.execute("DELETE FROM sessions WHERE subscription_id = ?", (sub_id,))
+            conn.execute("DELETE FROM invoices WHERE subscription_id = ?", (sub_id,))
+            conn.execute("DELETE FROM subscriptions WHERE id = ?", (sub_id,))
+        else:
+            conn.close()
+            return 400, {"error": "Aksi tidak dikenal."}, None
         conn.commit()
         conn.close()
         return 200, {"ok": True}, None
