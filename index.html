@@ -62,7 +62,7 @@
         <!-- Buat Lisensi Langsung -->
         <div class="card">
           <h3>⚡ Buat Lisensi Aktif Langsung</h3>
-          <p class="muted">Gunakan jika pembeli/sekolah sudah transfer Rp 100.000 langsung via WhatsApp atau tunai.</p>
+          <p class="muted">Gunakan jika pembeli/sekolah sudah transfer langsung via WhatsApp atau tunai.</p>
           <form id="owner-create-license-form" style="margin-top:14px;">
             <div class="form-group">
               <label for="cl-name">Nama Sekolah / Pembeli</label>
@@ -76,7 +76,11 @@
               <label for="cl-phone">No. WhatsApp (Opsional)</label>
               <input id="cl-phone" type="text" placeholder="0812..." />
             </div>
-            <button type="submit" class="btn btn-success btn-block">Buat &amp; Aktifkan Lisensi (30 Hari)</button>
+            <div class="form-group">
+              <label for="cl-plan">Pilih Paket Langganan</label>
+              <select id="cl-plan"></select>
+            </div>
+            <button type="submit" class="btn btn-success btn-block">Buat &amp; Aktifkan Lisensi</button>
           </form>
           <div id="cl-result" class="alert-banner info hidden" style="margin-top:12px;"></div>
         </div>
@@ -86,8 +90,9 @@
           <h3>⚙️ Pengaturan Rekening &amp; Harga Langganan</h3>
           <form id="owner-settings-form" style="margin-top:14px;">
             <div class="form-group">
-              <label for="set-price">Harga Langganan Per Bulan (Rp)</label>
-              <input id="set-price" type="number" min="1000" step="1000" required />
+              <label>Pilihan Paket &amp; Harga Langganan (Ditampilkan ke Pembeli)</label>
+              <div id="subscription-plans-list" class="plan-config-list"></div>
+              <input id="set-price" type="hidden" />
             </div>
             <div class="form-group">
               <label>Rekening Bank Tujuan Transfer</label>
@@ -192,12 +197,61 @@
           .replace(/'/g, '&#39;');
       }
 
+      const plansListEl = document.getElementById('subscription-plans-list');
+      const clPlanEl = document.getElementById('cl-plan');
       const bankListEl = document.getElementById('bank-accounts-list');
       const qrisFileEl = document.getElementById('set-qris-file');
       const qrisUrlEl = document.getElementById('set-qris-url');
       const qrisPreviewWrap = document.getElementById('qris-preview-wrap');
       const qrisPreviewImg = document.getElementById('qris-preview-img');
       let currentQrisImage = '';
+
+      function renderSubscriptionPlans(plans) {
+        plansListEl.innerHTML = '';
+        clPlanEl.innerHTML = '';
+        const list = Array.isArray(plans) && plans.length ? plans : [
+          { id: '1_month', label: '1 Bulan', periodSuffix: '/bulan', durationDays: 30, priceIdr: 300000, badge: '', enabled: true },
+          { id: '6_months', label: '6 Bulan', periodSuffix: '/6 bulan', durationDays: 180, priceIdr: 1350000, badge: 'Hemat 1,5 bulan / 25%', enabled: true },
+          { id: '1_year', label: '1 Tahun', periodSuffix: '/tahun', durationDays: 365, priceIdr: 2500000, badge: 'Hemat >3,5 bulan / ~30%', enabled: true }
+        ];
+        list.forEach(p => {
+          const row = document.createElement('div');
+          row.className = 'plan-config-row';
+          row.dataset.planId = p.id || '';
+          row.dataset.periodSuffix = p.periodSuffix || '';
+          row.innerHTML = `
+            <div class="plan-config-top">
+              <input type="text" class="plan-label" placeholder="Nama Paket" value="${escHtml(p.label || '')}" required />
+              <input type="number" class="plan-days" min="1" placeholder="Hari" title="Masa aktif (hari)" value="${escHtml(p.durationDays || 30)}" required />
+              <input type="number" class="plan-price" min="1000" step="1000" placeholder="Harga (Rp)" value="${escHtml(p.priceIdr || 300000)}" required />
+              <label class="plan-enabled-label">
+                <input type="checkbox" class="plan-enabled" ${p.enabled !== false ? 'checked' : ''} />
+                <span>Aktif</span>
+              </label>
+            </div>
+            <input type="text" class="plan-badge" placeholder="Keterangan promo/hemat (opsional)" value="${escHtml(p.badge || '')}" />
+          `;
+          plansListEl.appendChild(row);
+
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          const badgeTxt = p.badge ? ` (${p.badge})` : '';
+          opt.textContent = `${p.label} — ${fmtRp(p.priceIdr)} (${p.durationDays} hari)${badgeTxt}`;
+          clPlanEl.appendChild(opt);
+        });
+      }
+
+      function collectSubscriptionPlans() {
+        return Array.from(plansListEl.querySelectorAll('.plan-config-row')).map((row, idx) => ({
+          id: row.dataset.planId || ('plan_' + (idx + 1)),
+          label: row.querySelector('.plan-label').value.trim() || ('Paket ' + (idx + 1)),
+          periodSuffix: row.dataset.periodSuffix || '',
+          durationDays: Math.max(1, Number(row.querySelector('.plan-days').value) || 30),
+          priceIdr: Math.max(1000, Number(row.querySelector('.plan-price').value) || 300000),
+          badge: row.querySelector('.plan-badge').value.trim(),
+          enabled: row.querySelector('.plan-enabled').checked
+        }));
+      }
 
       function updateQrisPreview(src) {
         currentQrisImage = (src || '').trim();
@@ -357,6 +411,7 @@
         document.getElementById('own-stat-expired').textContent = data.stats.expiredCount;
 
         document.getElementById('set-price').value = data.settings.priceIdr;
+        renderSubscriptionPlans(data.settings.subscriptionPlans);
         document.getElementById('set-bank').value = data.settings.bankInfo || '';
         renderBankAccounts(data.settings.bankAccounts, data.settings.bankInfo);
         document.getElementById('set-ewallet').value = data.settings.ewalletInfo || '';
@@ -375,11 +430,12 @@
                  <button class="btn btn-danger-outline" style="padding:6px 10px;font-size:0.78rem;" data-verify="reject" data-inv="${escHtml(inv.invoice_id)}">Tolak</button>`
               : `<span class="muted">${inv.status === 'paid' ? 'Terverifikasi' : 'Ditolak'}</span>`;
 
+            const planMeta = inv.plan_label ? `${inv.plan_label} (${inv.duration_days || 30} hr)` : `${inv.duration_days || 30} hari`;
             tr.innerHTML = `
               <td><strong>${escHtml(inv.invoice_id)}</strong><br><small class="muted">${new Date(inv.created_at).toLocaleString('id-ID')}</small></td>
               <td><strong>${escHtml(inv.customer_name)}</strong><br><small>${escHtml(inv.email)}</small></td>
               <td>${escHtml(inv.payment_method)}<br><small class="muted">${escHtml(inv.proof_note || '-')}</small></td>
-              <td><strong>${fmtRp(inv.amount_idr)}</strong></td>
+              <td><strong>${fmtRp(inv.amount_idr)}</strong><br><small class="muted">${escHtml(planMeta)}</small></td>
               <td><code>${escHtml(inv.status)}</code></td>
               <td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${actionHtml}<button class="btn btn-danger-outline" style="padding:5px 9px;font-size:0.78rem;" data-del-inv="${escHtml(inv.invoice_id)}" title="Hapus Tagihan">🗑️ Hapus</button></div></td>
             `;
@@ -497,7 +553,8 @@
         const { res, data } = await postJson('/api/owner/create-license', {
           customerName: document.getElementById('cl-name').value.trim(),
           email: document.getElementById('cl-email').value.trim(),
-          phone: document.getElementById('cl-phone').value.trim()
+          phone: document.getElementById('cl-phone').value.trim(),
+          planId: clPlanEl.value
         });
         const box = document.getElementById('cl-result');
         box.classList.remove('hidden');
@@ -505,7 +562,7 @@
           box.textContent = data.error || 'Gagal membuat lisensi.';
           return;
         }
-        box.innerHTML = `<div>✅ Lisensi Aktif Dibuat! Kode Lisensi: <strong><code>${escHtml(data.licenseKey)}</code></strong> (Berlaku 30 hari)</div>`;
+        box.innerHTML = `<div>✅ Lisensi Aktif Dibuat! Kode Lisensi: <strong><code>${escHtml(data.licenseKey)}</code></strong></div>`;
         e.target.reset();
         loadOwnerDashboard();
       });
@@ -544,11 +601,13 @@
 
       document.getElementById('owner-settings-form').addEventListener('submit', async e => {
         e.preventDefault();
+        const subscriptionPlans = collectSubscriptionPlans();
         const bankAccounts = collectBankAccounts();
         const manualUrl = qrisUrlEl.value.trim();
         const qrisToSave = manualUrl || currentQrisImage;
         const { res, data } = await postJson('/api/owner/settings', {
-          priceIdr: Number(document.getElementById('set-price').value),
+          priceIdr: subscriptionPlans[0] ? subscriptionPlans[0].priceIdr : Number(document.getElementById('set-price').value),
+          subscriptionPlans,
           bankInfo: document.getElementById('set-bank').value,
           bankAccounts,
           ewalletInfo: document.getElementById('set-ewallet').value,

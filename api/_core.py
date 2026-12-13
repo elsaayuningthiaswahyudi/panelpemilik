@@ -22,7 +22,7 @@ DEFAULT_BILLING_DB = os.path.abspath(
 )
 BILLING_DB_PATH = os.environ.get("SAS_BILLING_DB", DEFAULT_BILLING_DB)
 
-DEFAULT_PRICE_IDR = 100000
+DEFAULT_PRICE_IDR = 300000
 DEFAULT_DURATION_DAYS = 30
 DEFAULT_OWNER_PASSWORD = (
     os.environ.get("OWNER_PASSWORD")
@@ -33,9 +33,40 @@ DEFAULT_OWNER_PASSWORD = (
 SESSION_COOKIE_NAME = "sas_owner_session"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 
+DEFAULT_SUBSCRIPTION_PLANS = [
+    {
+        "id": "1_month",
+        "label": "1 Bulan",
+        "periodSuffix": "/bulan",
+        "durationDays": 30,
+        "priceIdr": 300000,
+        "badge": "",
+        "enabled": True,
+    },
+    {
+        "id": "6_months",
+        "label": "6 Bulan",
+        "periodSuffix": "/6 bulan",
+        "durationDays": 180,
+        "priceIdr": 1350000,
+        "badge": "Hemat 1,5 bulan / 25%",
+        "enabled": True,
+    },
+    {
+        "id": "1_year",
+        "label": "1 Tahun",
+        "periodSuffix": "/tahun",
+        "durationDays": 365,
+        "priceIdr": 2500000,
+        "badge": "Hemat >3,5 bulan / ~30%",
+        "enabled": True,
+    },
+]
+
 DEFAULT_SETTINGS = {
     "price_idr": str(DEFAULT_PRICE_IDR),
     "duration_days": str(DEFAULT_DURATION_DAYS),
+    "subscription_plans": json.dumps(DEFAULT_SUBSCRIPTION_PLANS, ensure_ascii=False),
     "bank_info": "Bank BCA 1234-567-890 a.n. Pengelola SAS SMP",
     "bank_accounts": json.dumps(
         [{"bankName": "Bank BCA", "accountNumber": "1234-567-890", "accountHolder": "Pengelola SAS SMP"}],
@@ -107,6 +138,64 @@ def sanitize_qris_image(val):
             raise ValueError("Ukuran gambar QR QRIS terlalu besar. Gunakan gambar di bawah 500 KB.")
         return s
     raise ValueError("Format gambar QR QRIS tidak valid. Gunakan file gambar (PNG/JPG/WebP) atau URL http/https.")
+
+
+def parse_subscription_plans(raw_val):
+    if not raw_val:
+        return [dict(p) for p in DEFAULT_SUBSCRIPTION_PLANS]
+    try:
+        items = json.loads(raw_val) if isinstance(raw_val, str) else raw_val
+    except Exception:
+        return [dict(p) for p in DEFAULT_SUBSCRIPTION_PLANS]
+    if not isinstance(items, list) or not items:
+        return [dict(p) for p in DEFAULT_SUBSCRIPTION_PLANS]
+    cleaned = []
+    for idx, item in enumerate(items[:10]):
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or f"plan_{idx + 1}").strip()[:40]
+        label = str(item.get("label") or f"Paket {idx + 1}").strip()[:60]
+        suffix = str(item.get("periodSuffix") or "").strip()[:30]
+        try:
+            days = max(1, int(item.get("durationDays") or 30))
+        except (TypeError, ValueError):
+            days = 30
+        try:
+            price = max(1000, int(item.get("priceIdr") or DEFAULT_PRICE_IDR))
+        except (TypeError, ValueError):
+            price = DEFAULT_PRICE_IDR
+        badge = str(item.get("badge") or "").strip()[:80]
+        enabled = bool(item.get("enabled", True))
+        cleaned.append(
+            {
+                "id": pid,
+                "label": label,
+                "periodSuffix": suffix,
+                "durationDays": days,
+                "priceIdr": price,
+                "badge": badge,
+                "enabled": enabled,
+            }
+        )
+    return cleaned or [dict(p) for p in DEFAULT_SUBSCRIPTION_PLANS]
+
+
+def resolve_plan_duration(inv_row, settings):
+    try:
+        inv_days = int(inv_row.get("duration_days") or 0) if isinstance(inv_row, dict) else int(inv_row["duration_days"] or 0)
+    except Exception:
+        inv_days = 0
+    if inv_days > 0:
+        return inv_days
+    plans = parse_subscription_plans(settings.get("subscription_plans", ""))
+    try:
+        amt = int(inv_row["amount_idr"] or 0)
+    except Exception:
+        amt = 0
+    for p in plans:
+        if p["priceIdr"] == amt:
+            return p["durationDays"]
+    return int(settings.get("duration_days", DEFAULT_DURATION_DAYS))
 
 _PG_INITIALIZED = False
 
@@ -234,7 +323,9 @@ def init_sqlite_dbs():
             phone TEXT DEFAULT '',
             license_key TEXT UNIQUE NOT NULL,
             status TEXT NOT NULL,
-            price_idr INTEGER NOT NULL DEFAULT 100000,
+            price_idr INTEGER NOT NULL DEFAULT 300000,
+            duration_days INTEGER NOT NULL DEFAULT 30,
+            plan_label TEXT DEFAULT '',
             starts_at TEXT,
             expires_at TEXT,
             created_at TEXT NOT NULL
@@ -243,6 +334,8 @@ def init_sqlite_dbs():
             invoice_id TEXT PRIMARY KEY,
             subscription_id INTEGER NOT NULL,
             amount_idr INTEGER NOT NULL,
+            duration_days INTEGER NOT NULL DEFAULT 30,
+            plan_label TEXT DEFAULT '',
             payment_method TEXT NOT NULL,
             proof_note TEXT DEFAULT '',
             status TEXT NOT NULL,
@@ -258,6 +351,15 @@ def init_sqlite_dbs():
         );
         """
     )
+    for tbl, col, ddl in (
+        ("subscriptions", "duration_days", "INTEGER NOT NULL DEFAULT 30"),
+        ("subscriptions", "plan_label", "TEXT DEFAULT ''"),
+        ("invoices", "duration_days", "INTEGER NOT NULL DEFAULT 30"),
+        ("invoices", "plan_label", "TEXT DEFAULT ''"),
+    ):
+        cols = {r[1] for r in bill_conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if col not in cols:
+            bill_conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
     for k, v in DEFAULT_SETTINGS.items():
         bill_conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
     bill_conn.commit()
@@ -287,7 +389,9 @@ def init_pg_db():
                     phone TEXT DEFAULT '',
                     license_key TEXT UNIQUE NOT NULL,
                     status TEXT NOT NULL,
-                    price_idr INTEGER NOT NULL DEFAULT 100000,
+                    price_idr INTEGER NOT NULL DEFAULT 300000,
+                    duration_days INTEGER NOT NULL DEFAULT 30,
+                    plan_label TEXT DEFAULT '',
                     starts_at TEXT,
                     expires_at TEXT,
                     created_at TEXT NOT NULL
@@ -296,6 +400,8 @@ def init_pg_db():
                     invoice_id TEXT PRIMARY KEY,
                     subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
                     amount_idr INTEGER NOT NULL,
+                    duration_days INTEGER NOT NULL DEFAULT 30,
+                    plan_label TEXT DEFAULT '',
                     payment_method TEXT NOT NULL,
                     proof_note TEXT DEFAULT '',
                     status TEXT NOT NULL,
@@ -307,6 +413,10 @@ def init_pg_db():
                     subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
                     created_at TEXT NOT NULL
                 );
+                ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS duration_days INTEGER NOT NULL DEFAULT 30;
+                ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS plan_label TEXT DEFAULT '';
+                ALTER TABLE invoices ADD COLUMN IF NOT EXISTS duration_days INTEGER NOT NULL DEFAULT 30;
+                ALTER TABLE invoices ADD COLUMN IF NOT EXISTS plan_label TEXT DEFAULT '';
                 """
             )
             cur.execute(
@@ -426,6 +536,8 @@ def format_sub_public(sub):
         "licenseKey": sub["license_key"],
         "status": sub["status"],
         "priceIdr": sub["price_idr"],
+        "durationDays": sub.get("duration_days") if isinstance(sub, dict) else (sub["duration_days"] if "duration_days" in sub.keys() else 30),
+        "planLabel": sub.get("plan_label", "") if isinstance(sub, dict) else (sub["plan_label"] if "plan_label" in sub.keys() else ""),
         "startsAt": sub["starts_at"],
         "expiresAt": sub["expires_at"],
         "daysLeft": days_left,
@@ -544,6 +656,7 @@ def _dashboard_payload():
             "settings": {
                 "priceIdr": int(DEFAULT_SETTINGS["price_idr"]),
                 "durationDays": int(DEFAULT_SETTINGS["duration_days"]),
+                "subscriptionPlans": parse_subscription_plans(DEFAULT_SETTINGS["subscription_plans"]),
                 "bankInfo": DEFAULT_SETTINGS["bank_info"],
                 "bankAccounts": parse_bank_accounts(DEFAULT_SETTINGS["bank_accounts"]),
                 "ewalletInfo": DEFAULT_SETTINGS["ewallet_info"],
@@ -597,11 +710,13 @@ def _dashboard_payload():
     pending_count = sum(1 for i in inv_list if i["status"] in ("waiting_payment", "waiting_verification"))
     paid_total = sum(i["amount_idr"] for i in inv_list if i["status"] == "paid")
 
+    plans = parse_subscription_plans(settings.get("subscription_plans", ""))
     return {
         "storage": _storage_info(mode),
         "settings": {
-            "priceIdr": int(settings.get("price_idr", DEFAULT_PRICE_IDR)),
-            "durationDays": int(settings.get("duration_days", DEFAULT_DURATION_DAYS)),
+            "priceIdr": int(plans[0]["priceIdr"]) if plans else int(settings.get("price_idr", DEFAULT_PRICE_IDR)),
+            "durationDays": int(plans[0]["durationDays"]) if plans else int(settings.get("duration_days", DEFAULT_DURATION_DAYS)),
+            "subscriptionPlans": plans,
             "bankInfo": settings.get("bank_info", ""),
             "bankAccounts": parse_bank_accounts(settings.get("bank_accounts", "")),
             "ewalletInfo": settings.get("ewallet_info", ""),
@@ -680,7 +795,7 @@ def handle_owner_post(action: str, headers, body: dict):
                 if not inv:
                     return 404, {"error": "Invoice tidak ditemukan"}, None
                 settings = _get_settings_dict(conn.execute("SELECT key, value FROM settings").fetchall())
-                duration_days = int(settings.get("duration_days", DEFAULT_DURATION_DAYS))
+                duration_days = resolve_plan_duration(inv, settings)
                 if inv_action == "approve":
                     expires = now + datetime.timedelta(days=duration_days)
                     conn.execute(
@@ -708,7 +823,7 @@ def handle_owner_post(action: str, headers, body: dict):
             conn.close()
             return 404, {"error": "Invoice tidak ditemukan"}, None
         settings = _get_settings_dict(conn.execute("SELECT key, value FROM settings").fetchall())
-        duration_days = int(settings.get("duration_days", DEFAULT_DURATION_DAYS))
+        duration_days = resolve_plan_duration(inv, settings)
         if inv_action == "approve":
             expires = now + datetime.timedelta(days=duration_days)
             conn.execute(
@@ -757,34 +872,44 @@ def handle_owner_post(action: str, headers, body: dict):
         name = (body.get("customerName") or "").strip()
         email = (body.get("email") or "").strip().lower()
         phone = (body.get("phone") or "").strip()
+        plan_id = (body.get("planId") or "").strip()
         if len(name) < 2 or "@" not in email:
             return 400, {"error": "Nama dan email valid wajib diisi."}, None
         now = utc_now()
         license_key = generate_license_key()
         invoice_id = generate_invoice_id()
 
+        def _pick_plan(settings_dict):
+            plans = parse_subscription_plans(settings_dict.get("subscription_plans", ""))
+            chosen = next((p for p in plans if p["id"] == plan_id), None) if plan_id else None
+            if not chosen:
+                chosen = plans[0]
+            price_val = int(chosen["priceIdr"])
+            days_val = int(body.get("days") or chosen["durationDays"])
+            label_val = chosen["label"]
+            return price_val, days_val, label_val
+
         if mode == "postgres":
             init_pg_db()
             with get_pg_conn() as conn:
                 settings = _get_settings_dict(conn.execute("SELECT key, value FROM settings").fetchall())
-                price = int(settings.get("price_idr", DEFAULT_PRICE_IDR))
-                days = int(body.get("days") or settings.get("duration_days", DEFAULT_DURATION_DAYS))
+                price, days, plan_label = _pick_plan(settings)
                 expires = now + datetime.timedelta(days=days)
                 row = conn.execute(
                     """
-                    INSERT INTO subscriptions (customer_name, email, phone, license_key, status, price_idr, starts_at, expires_at, created_at)
-                    VALUES (%s, %s, %s, %s, 'active', %s, %s, %s, %s)
+                    INSERT INTO subscriptions (customer_name, email, phone, license_key, status, price_idr, duration_days, plan_label, starts_at, expires_at, created_at)
+                    VALUES (%s, %s, %s, %s, 'active', %s, %s, %s, %s, %s, %s)
                     RETURNING id
                     """,
-                    (name, email, phone, license_key, price, utc_iso(now), utc_iso(expires), utc_iso(now)),
+                    (name, email, phone, license_key, price, days, plan_label, utc_iso(now), utc_iso(expires), utc_iso(now)),
                 ).fetchone()
                 sub_id = row["id"]
                 conn.execute(
                     """
-                    INSERT INTO invoices (invoice_id, subscription_id, amount_idr, payment_method, proof_note, status, created_at, verified_at)
-                    VALUES (%s, %s, %s, 'Aktivasi Langsung Owner', 'Dibuat langsung oleh Pemilik', 'paid', %s, %s)
+                    INSERT INTO invoices (invoice_id, subscription_id, amount_idr, duration_days, plan_label, payment_method, proof_note, status, created_at, verified_at)
+                    VALUES (%s, %s, %s, %s, %s, 'Aktivasi Langsung Owner', 'Dibuat langsung oleh Pemilik', 'paid', %s, %s)
                     """,
-                    (invoice_id, sub_id, price, utc_iso(now), utc_iso(now)),
+                    (invoice_id, sub_id, price, days, plan_label, utc_iso(now), utc_iso(now)),
                 )
                 conn.commit()
                 return 200, {"ok": True, "licenseKey": license_key, "expiresAt": utc_iso(expires)}, None
@@ -792,24 +917,23 @@ def handle_owner_post(action: str, headers, body: dict):
         init_sqlite_dbs()
         conn = get_billing_db()
         settings = _get_settings_dict(conn.execute("SELECT key, value FROM settings").fetchall())
-        price = int(settings.get("price_idr", DEFAULT_PRICE_IDR))
-        days = int(body.get("days") or settings.get("duration_days", DEFAULT_DURATION_DAYS))
+        price, days, plan_label = _pick_plan(settings)
         expires = now + datetime.timedelta(days=days)
         cur = conn.cursor()
         cur.execute(
             """
-            INSERT INTO subscriptions (customer_name, email, phone, license_key, status, price_idr, starts_at, expires_at, created_at)
-            VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)
+            INSERT INTO subscriptions (customer_name, email, phone, license_key, status, price_idr, duration_days, plan_label, starts_at, expires_at, created_at)
+            VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)
             """,
-            (name, email, phone, license_key, price, utc_iso(now), utc_iso(expires), utc_iso(now)),
+            (name, email, phone, license_key, price, days, plan_label, utc_iso(now), utc_iso(expires), utc_iso(now)),
         )
         sub_id = cur.lastrowid
         cur.execute(
             """
-            INSERT INTO invoices (invoice_id, subscription_id, amount_idr, payment_method, proof_note, status, created_at, verified_at)
-            VALUES (?, ?, ?, 'Aktivasi Langsung Owner', 'Dibuat langsung oleh Pemilik', 'paid', ?, ?)
+            INSERT INTO invoices (invoice_id, subscription_id, amount_idr, duration_days, plan_label, payment_method, proof_note, status, created_at, verified_at)
+            VALUES (?, ?, ?, ?, ?, 'Aktivasi Langsung Owner', 'Dibuat langsung oleh Pemilik', 'paid', ?, ?)
             """,
-            (invoice_id, sub_id, price, utc_iso(now), utc_iso(now)),
+            (invoice_id, sub_id, price, days, plan_label, utc_iso(now), utc_iso(now)),
         )
         conn.commit()
         conn.close()
@@ -919,8 +1043,14 @@ def handle_owner_post(action: str, headers, body: dict):
         except ValueError as exc:
             return 400, {"error": str(exc)}, None
 
+        plans = parse_subscription_plans(body.get("subscriptionPlans"))
+        primary_price = plans[0]["priceIdr"] if plans else max(1000, int(body.get("priceIdr") or DEFAULT_PRICE_IDR))
+        primary_days = plans[0]["durationDays"] if plans else DEFAULT_DURATION_DAYS
+
         updates = {
-            "price_idr": str(max(1000, int(body.get("priceIdr") or DEFAULT_PRICE_IDR))),
+            "price_idr": str(primary_price),
+            "duration_days": str(primary_days),
+            "subscription_plans": json.dumps(plans, ensure_ascii=False),
             "bank_info": bank_info_final,
             "bank_accounts": json.dumps(bank_accounts, ensure_ascii=False),
             "ewallet_info": (body.get("ewalletInfo") or "").strip(),

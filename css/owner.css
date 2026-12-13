@@ -97,12 +97,63 @@ body {
 
 .form-group { margin-bottom: 14px; }
 .form-group label { display: block; font-weight: 600; font-size: 0.86rem; margin-bottom: 5px; }
-.form-group input {
+.form-group input,
+.form-group select {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid #cbd5e1;
   border-radius: 10px;
   font-size: 0.94rem;
+  background: #fff;
+}
+
+.plan-config-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-config-row {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plan-config-top {
+  display: grid;
+  grid-template-columns: 1fr 90px 125px auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.plan-config-top input,
+.plan-config-badge {
+  padding: 7px 9px;
+  font-size: 0.84rem;
+}
+
+.plan-enabled-label {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  margin: 0 !important;
+  font-size: 0.8rem !important;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.plan-enabled-label input {
+  width: auto !important;
+}
+
+@media (max-width: 640px) {
+  .plan-config-top {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 .error-text { color: var(--danger); font-size: 0.85rem; margin-top: 8px; }
